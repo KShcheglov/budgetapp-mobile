@@ -99,20 +99,6 @@
     margin: 0;
     padding: 12px 12px 80px;
   }
-  /* Горизонтальная ориентация - пользователь переворачивает телефон
-     ИМЕННО ради более крупного текста (не ради того, чтобы то же самое
-     мелкое поместилось на всю ширину) - увеличиваем шрифт таблиц и
-     служебных подписей, ширину контента НЕ ограничиваем (пусть занимает
-     весь ландшафтный экран, раз текст всё равно стал крупнее). */
-  @media (orientation: landscape) {
-    table { font-size: 16px; }
-    #budgetTable { font-size: 15px; }
-    th, td { padding: 8px 6px; }
-    #budgetTable th, #budgetTable td { padding: 6px 4px; }
-    .updated, .muted { font-size: 14px; }
-    h1 { font-size: 20px; }
-    .tab-btn { font-size: 15px; }
-  }
   h1 { color: var(--accent); font-size: 18px; margin: 4px 0 12px; }
   .updated { color: var(--text-muted); font-size: 12px; margin-bottom: 12px; }
   .card {
@@ -161,7 +147,10 @@
   .page { display: none; }
   .page.active { display: block; }
   .refresh-btn { width: 100%; margin-top: 4px; }
-  .depth-1 { padding-left: 16px; color: var(--text-muted); }
+  .depth-1, .depth-2 { color: var(--text-muted); }
+  /* С #budgetTable - иначе отступ перебивает общее правило ячеек выше. */
+  #budgetTable td.depth-1 { padding-left: 14px; }
+  #budgetTable td.depth-2 { padding-left: 26px; }
   .depth-0 { font-weight: 600; }
   #budgetTable tr.category-row { background: rgba(31, 157, 99, 0.08); }
   [data-theme="light"] #budgetTable tr.category-row { background: rgba(21, 122, 76, 0.1); }
@@ -241,6 +230,27 @@
   /* Итог месяца сразу под заголовком: без него он был только в последней
      строке длинной таблицы. */
   .budget-summary { font-size: 13px; color: var(--text-muted); margin: -4px 0 10px; }
+
+  /* Горизонтальная ориентация - пользователь переворачивает телефон
+     ИМЕННО ради более крупного текста (не ради того, чтобы то же самое
+     мелкое поместилось на всю ширину) - увеличиваем шрифт таблиц и
+     служебных подписей, ширину контента НЕ ограничиваем (пусть занимает
+     весь ландшафтный экран, раз текст всё равно стал крупнее).
+     Блок обязан стоять ПОСЛЕДНИМ: до v29 он шёл раньше общих правил, те
+     его перебивали, и шрифт при повороте не менялся. Своей прокрутки у
+     таблицы здесь нет: при высоте экрана 340px в ней было видно 2 строки. */
+  @media (orientation: landscape) {
+    table { font-size: 16px; }
+    #budgetTable { font-size: 15px; }
+    th, td { padding: 8px 6px; }
+    #budgetTable th, #budgetTable td { padding: 6px 4px; }
+    #budgetTable td.depth-1 { padding-left: 18px; }
+    #budgetTable td.depth-2 { padding-left: 32px; }
+    .table-wrapper { max-height: none; overflow: visible; }
+    .updated, .muted { font-size: 14px; }
+    h1 { font-size: 20px; }
+    .tab-btn { font-size: 15px; }
+  }
 </style>
 </head>
 <body>
@@ -348,7 +358,7 @@
   // Номер версии - ОДИН раз здесь (и в CACHE_NAME в sw.js), все метки на
   // экранах заполняются из него: раньше он был вписан в три заголовка
   // вручную, и на экране PIN так и остался v16, когда остальные уже были v18.
-  const APP_VERSION = 'v28';
+  const APP_VERSION = 'v29';
   document.querySelectorAll('.version-tag').forEach((el) => { el.textContent = APP_VERSION; });
 
   const STORAGE_KEY = 'budgetapp_mobile_dropbox_link';
@@ -456,6 +466,16 @@
     return url + (url.includes('?') ? '&' : '?') + 'dl=1';
   }
 
+  function setupIsOpen() {
+    return document.getElementById('setupScreen').style.display !== 'none';
+  }
+
+  function showMainScreen() {
+    document.getElementById('setupScreen').style.display = 'none';
+    document.getElementById('mainScreen').style.display = 'block';
+    document.getElementById('tabs').style.display = 'flex';
+  }
+
   function showSetup(linkFromQr) {
     document.getElementById('setupScreen').style.display = 'block';
     document.getElementById('mainScreen').style.display = 'none';
@@ -489,6 +509,9 @@
   // уходит); сохраняется она, только когда пользователь сам нажмёт
   // "Сохранить", и после PIN, если он включён (см. proceedToApp).
   let pendingQrLink = null;
+  // Экран настройки был открыт, когда приложение свернули (например, ушли в
+  // Dropbox копировать ссылку): после PIN вернуться туда же. {value, fromQr}
+  let pendingSetup = null;
   function takeQrLinkFromAddress() {
     if (location.hash.indexOf('#' + QR_PARAM + '=') !== 0) return false;
     pendingQrLink = linkFromQrText(location.hash);
@@ -504,6 +527,7 @@
   // Сканер прямо в странице: BarcodeDetector есть в Chrome на Android,
   // в Safari на iPhone - нет (там остаётся обычная камера телефона).
   let qrScan = null;  // { stream, timer } идущего сканирования
+  let qrScanAttempt = 0; // камеру выдали уже после "Отмены" - попытка устарела, камеру надо сразу отпустить
 
   function qrScanSupported() {
     return 'BarcodeDetector' in window && !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
@@ -514,6 +538,7 @@
     const status = document.getElementById('qrScanStatus');
     const video = document.getElementById('qrVideo');
     stopQrScan();
+    const attempt = ++qrScanAttempt;
     box.style.display = 'block';
     let detector;
     try {
@@ -521,18 +546,22 @@
       if (formats.indexOf('qr_code') < 0) throw new Error('этот браузер не читает QR');
       detector = new BarcodeDetector({ formats: ['qr_code'] });
     } catch (e) {
+      if (attempt !== qrScanAttempt) return;
       video.style.display = 'none';
       status.textContent = 'Сканер недоступен (' + (e.message || e) + ') - отсканируй QR обычной камерой телефона.';
       return;
     }
+    if (attempt !== qrScanAttempt) return;
     status.textContent = 'Наведи камеру на QR на экране компьютера…';
     video.style.display = 'block';
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+      if (attempt !== qrScanAttempt) { stream.getTracks().forEach(t => t.stop()); return; }
       qrScan = { stream, timer: null };
       video.srcObject = stream;
       await video.play();
     } catch (e) {
+      if (attempt !== qrScanAttempt) return;
       stopQrScan();
       box.style.display = 'block';
       video.style.display = 'none';
@@ -563,6 +592,7 @@
   // Камеру отпускаем сразу: по нажатию "Отмена", после чтения QR, при
   // сохранении ссылки и при уходе со страницы.
   function stopQrScan() {
+    qrScanAttempt++;
     if (qrScan) {
       clearTimeout(qrScan.timer);
       qrScan.stream.getTracks().forEach(t => t.stop());
@@ -609,6 +639,18 @@
     return isLockEnabled() && !appUnlocked;
   }
 
+  function loadErrorText(status, e) {
+    if (status === 403 || status === 404 || status === 410) {
+      return 'Ссылка на снимок больше не работает (HTTP ' + status + '): файл или ссылку удалили в Dropbox. ' +
+        'Создай новую ссылку и вставь её - кнопка "поменять ссылку" внизу.';
+    }
+    if (status === 429 || status >= 500) {
+      return 'Dropbox сейчас не отвечает (HTTP ' + status + '). Со ссылкой всё в порядке - попробуй через несколько минут.';
+    }
+    return 'Не удалось загрузить: ' + e.message + '. Проверь ссылку (кнопка "поменять ссылку" внизу) и что телефон в сети. ' +
+      'Для bit.ly используй полную Dropbox-ссылку.';
+  }
+
   async function loadSnapshot() {
     if (swRegistration) swRegistration.update(); // заодно проверить новую версию страницы - тот же повод, что и "Обновить" данные
     const link = localStorage.getItem(STORAGE_KEY);
@@ -618,6 +660,8 @@
     errorBox.innerHTML = '<p class="muted">Загружаю...</p>';
 
     let data;
+    let fromCache = false;
+    let httpStatus = 0;
     try {
       // Если это сокращенная ссылка (bit.ly и т.п.) - сначала резолвим её
       let finalUrl = link;
@@ -635,29 +679,24 @@
       }
 
       const resp = await fetch(normalizeDropboxUrl(finalUrl), { cache: 'no-store' });
+      fromCache = resp.headers.get('X-From-Cache') === '1'; // ставит sw.js, когда сеть не ответила
+      httpStatus = resp.status;
       if (!resp.ok) throw new Error('HTTP ' + resp.status);
       data = await resp.json();
     } catch (e) {
       if (lockedDuringLoad()) return;
-      errorBox.innerHTML = '<p style="color:var(--danger)">Не удалось загрузить: ' + escapeHtml(e.message) +
-        '. Проверь ссылку (кнопка "поменять ссылку" внизу) и что телефон в сети. ' +
-        'Для bit.ly используй полную Dropbox-ссылку.</p>';
-      document.getElementById('setupScreen').style.display = 'none';
-      document.getElementById('mainScreen').style.display = 'block';
-      document.getElementById('tabs').style.display = 'flex';
+      errorBox.innerHTML = '<p style="color:var(--danger)">' + escapeHtml(loadErrorText(httpStatus, e)) + '</p>';
+      showMainScreen();
       return;
     }
 
     if (lockedDuringLoad()) return;
-    if (!data.ok) {
-      errorBox.innerHTML = '<p style="color:var(--danger)">Снимок с ошибкой: ' + escapeHtml(data.error || '?') + '</p>';
+    showMainScreen(); // до проверок ниже: их сообщения выводятся на этом экране
+    if (!data || !data.ok) {
+      errorBox.innerHTML = '<p style="color:var(--danger)">Снимок с ошибкой: ' + escapeHtml((data && data.error) || 'в файле нет данных') + '</p>';
       return;
     }
     errorBox.innerHTML = '';
-
-    document.getElementById('setupScreen').style.display = 'none';
-    document.getElementById('mainScreen').style.display = 'block';
-    document.getElementById('tabs').style.display = 'flex';
 
     // generated_at приходит как "YYYY-MM-DDTHH:MM" (Python isoformat) -
     // "T" и голый пробел между датой и временем одинаково плохо
@@ -665,17 +704,21 @@
     // "ДД.ММ.ГГГГ, ЧЧ:ММ" (запятая - обычный разделитель даты/времени),
     // выделяем саму метку жирным - это ключевая информация (насколько
     // свежи данные), не должна теряться на фоне подписи.
-    var generatedDisplay = formatGeneratedAt(data.generated_at);
+    // data_synced_at - когда компьютер в последний раз удачно забрал
+    // операции из drebedengi: снимок мог быть собран позже, но из старых
+    // данных. В снимках до десктопа v129 этого поля нет.
+    var dataTime = data.data_synced_at || data.generated_at;
+    var generatedDisplay = formatGeneratedAt(dataTime);
     // Снимок старше суток - компьютер давно не синхронизировал (выключен,
     // не запускался Планировщик) - выделяем, а не показываем как обычно.
-    var ageHours = snapshotAgeHours(data.generated_at);
+    var ageHours = snapshotAgeHours(dataTime);
     var stale = ageHours !== null && ageHours >= STALE_SNAPSHOT_HOURS;
     var updatedLine = document.getElementById('updatedLine');
     updatedLine.className = 'updated' + (stale ? ' stale' : '');
     updatedLine.innerHTML =
       'Обновлено на компьютере: <b>' + escapeHtml(generatedDisplay) + '</b>' +
       (stale ? ' — данные старше суток' : '') +
-      (navigator.onLine ? '' : ' (офлайн - показаны последние загруженные данные)');
+      (fromCache || !navigator.onLine ? ' (нет связи - показаны последние загруженные данные)' : '');
 
     // warnings - список {source, warning} - появляется, если какой-то
     // из трёх блоков на компьютере считался по локальному кэшу без
@@ -684,12 +727,17 @@
     // устаревшими сильнее обычного.
     if (data.warnings && data.warnings.length) {
       errorBox.innerHTML = '<p style="color:var(--danger)">⚠ ' +
-        escapeHtml(data.warnings.map(w => w.warning).join('; ')) + '</p>';
+        escapeHtml([...new Set(data.warnings.map(w => w.warning))].join('; ')) + '</p>';
     }
 
-    renderMoney(data);
-    renderDebts(data);
-    renderBudget(data);
+    try {
+      renderMoney(data);
+      renderDebts(data);
+      renderBudget(data);
+    } catch (e) {
+      errorBox.innerHTML = '<p style="color:var(--danger)">Не удалось показать снимок (' + escapeHtml(e.message) +
+        '). Похоже, программа на компьютере и эта страница разных версий - закрой страницу и открой заново.</p>';
+    }
     showTab('budget'); // и при открытии, и при каждом "Обновить" - бюджет интересен чаще всего, не заставлять переключаться руками
   }
 
@@ -730,7 +778,7 @@
 
     let html = '<thead><tr><th>Категория</th><th class="num">План</th><th class="num">Факт</th><th class="num">Остаток</th></tr></thead><tbody>';
     data.budget.rows.forEach((r, idx) => {
-      const nameClass = r.depth > 0 ? 'depth-1' : 'depth-0';
+      const nameClass = 'depth-' + Math.min(Math.max(r.depth || 0, 0), 2);
       const rowClass = r.depth === 0 ? ' category-row' : '';
       const pace = r.pace;
       // Строка целиком кликабельна (не отдельно точка внутри неё) -
@@ -908,9 +956,17 @@
     // настройки; сохранит пользователь сам. Та же, что уже сохранена, -
     // просто открыть приложение.
     const qrLink = pendingQrLink;
+    const setup = pendingSetup;
     pendingQrLink = null;
+    pendingSetup = null;
     if (qrLink && qrLink !== localStorage.getItem(STORAGE_KEY)) {
       showSetup(qrLink);
+      return;
+    }
+    if (setup) {
+      showSetup();
+      document.getElementById('linkInput').value = setup.value;
+      document.getElementById('qrLinkNote').style.display = setup.fromQr ? 'block' : 'none';
       return;
     }
     if (localStorage.getItem(STORAGE_KEY)) {
@@ -1193,6 +1249,12 @@
     if (!isLockEnabled()) return;
     if (document.visibilityState === 'hidden') {
       appUnlocked = false;
+      if (setupIsOpen()) {
+        pendingSetup = {
+          value: document.getElementById('linkInput').value,
+          fromQr: document.getElementById('qrLinkNote').style.display !== 'none',
+        };
+      }
       // Данные прячем сразу, а не при возврате: иначе их видно на
       // миниатюре в списке недавних приложений и первые мгновения после
       // возврата, пока не отрисовался замок (внешнее ревью 24.09.2026).
@@ -1225,7 +1287,15 @@
   // это не трогает вообще - PIN и ссылка на Dropbox остаются на месте.
   if ('serviceWorker' in navigator) {
     let swReloaded = false;
+    // Перезагружаемся, только когда новая версия СМЕНИЛА старую. При самом
+    // первом открытии service worker лишь появляется (clients.claim), а
+    // страница и так свежая - перезагрузка стирала ссылку из QR: из адреса
+    // она уже убрана, а сохраниться не успела (ревью 23.12.2026).
+    let hadController = !!navigator.serviceWorker.controller;
     navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController) { hadController = true; return; }
+      // Вводят ссылку - не мешаем: новую версию страница возьмёт при следующем открытии.
+      if (setupIsOpen() || pendingQrLink || pendingSetup) return;
       if (swReloaded) return; // защита от двойного reload, если событие вдруг придёт больше одного раза
       swReloaded = true;
       // Перезагрузка посреди запроса биометрии могла оставить системный
